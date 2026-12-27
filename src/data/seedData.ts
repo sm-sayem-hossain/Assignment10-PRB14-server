@@ -435,7 +435,7 @@ export const SEED_PRODUCTS: GroceryProduct[] = [
     description:
       "36-hour cold-fermented crusty country loaf baked on hearth stone with organic wheat and rye starter.",
     image:
-      "https://images.unsplash.com/photo-1585478259715-876acc5be8eb?w=900&auto=format&fit=crop&q=80",
+      "https://images.unsplash.com/photo-1586444248902-2f64eddc13df?w=900&auto=format&fit=crop&q=80",
     storeId: "store-4",
     storeName: "Dhaka Hearth Bakery",
     unit: "700g loaf",

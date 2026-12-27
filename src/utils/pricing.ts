@@ -1,12 +1,20 @@
 import type { Coupon } from "../types";
 import { AppError } from "./AppError";
 
-export const FREE_DELIVERY_THRESHOLD = 1500;
-export const STANDARD_DELIVERY_CHARGE = 60;
+export const INSIDE_DHAKA_DELIVERY_CHARGE = 60;
+export const OUTSIDE_DHAKA_DELIVERY_CHARGE = 120;
 
-export function calculateDeliveryCharge(subtotal: number): number {
+export function getDeliveryZone(district?: string): "inside_dhaka" | "outside_dhaka" {
+  return (district || "").trim().toLowerCase() === "dhaka"
+    ? "inside_dhaka"
+    : "outside_dhaka";
+}
+
+export function calculateDeliveryCharge(subtotal: number, district?: string): number {
   if (subtotal <= 0) return 0;
-  return subtotal >= FREE_DELIVERY_THRESHOLD ? 0 : STANDARD_DELIVERY_CHARGE;
+  return getDeliveryZone(district) === "inside_dhaka"
+    ? INSIDE_DHAKA_DELIVERY_CHARGE
+    : OUTSIDE_DHAKA_DELIVERY_CHARGE;
 }
 
 export function validateAndComputeCouponDiscount(

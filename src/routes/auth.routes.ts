@@ -47,10 +47,26 @@ const googleAuthSchema = z.object({
   storeName: z.string().trim().optional(),
 });
 
+const savedAddressSchema = z.object({
+  id: z.string().trim().min(1),
+  label: z.string().trim().min(1).max(30),
+  recipientName: z.string().trim().min(2).max(80),
+  contactNumber: z.string().trim().min(6).max(25),
+  division: z.string().trim().min(2),
+  district: z.string().trim().min(2),
+  thana: z.string().trim().min(2),
+  streetAddress: z.string().trim().min(3).max(220),
+  isDefault: z.boolean().optional(),
+});
+
 const profileUpdateSchema = z.object({
   name: z.string().trim().min(2, "Name must be at least 2 characters").optional(),
   phone: z.string().trim().optional(),
   address: z.string().trim().optional(),
+  savedAddresses: z
+    .array(savedAddressSchema)
+    .max(3, "You can save up to 3 delivery addresses")
+    .optional(),
   photoUrl: z.string().trim().optional(),
   storeName: z.string().trim().min(2, "Store name must be at least 2 characters").optional(),
 });
@@ -316,6 +332,20 @@ router.patch(
     if (updates.name !== undefined) userUpdates.name = updates.name;
     if (updates.phone !== undefined) userUpdates.phone = updates.phone;
     if (updates.address !== undefined) userUpdates.address = updates.address;
+    if (updates.savedAddresses !== undefined) {
+      const normalized = updates.savedAddresses.slice(0, 3);
+      if (normalized.length > 0 && !normalized.some((a) => a.isDefault)) {
+        normalized[0] = { ...normalized[0], isDefault: true };
+      }
+      userUpdates.savedAddresses = normalized;
+      const defaultAddr = normalized.find((a) => a.isDefault) ?? normalized[0];
+      if (defaultAddr) {
+        userUpdates.address = `${defaultAddr.streetAddress}, ${defaultAddr.thana}, ${defaultAddr.district}`;
+        if (!updates.phone && !currentUser.phone) {
+          userUpdates.phone = defaultAddr.contactNumber;
+        }
+      }
+    }
     if (updates.photoUrl !== undefined) userUpdates.photoUrl = updates.photoUrl;
 
     if (updates.storeName !== undefined && currentUser.role === "manager" && currentUser.storeId) {

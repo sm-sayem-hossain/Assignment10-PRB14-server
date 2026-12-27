@@ -16,6 +16,7 @@ import { AppError } from "../utils/AppError";
 import { generateId, stripMongoId } from "../utils/helpers";
 import {
   calculateDeliveryCharge,
+  getDeliveryZone,
   validateAndComputeCouponDiscount,
 } from "../utils/pricing";
 
@@ -51,6 +52,11 @@ const createOrderSchema = z.object({
     customerName: z.string().trim().min(2, "Customer name is required"),
     contactNumber: z.string().trim().min(6, "Valid contact number is required"),
     deliveryAddress: z.string().trim().min(5, "Delivery address is required"),
+    division: z.string().trim().optional(),
+    district: z.string().trim().optional(),
+    thana: z.string().trim().optional(),
+    streetAddress: z.string().trim().optional(),
+    deliveryZone: z.enum(["inside_dhaka", "outside_dhaka"]).optional(),
     deliverySlot: z.string().trim().optional(),
     note: z.string().trim().optional(),
   }),
@@ -166,7 +172,8 @@ orderRouter.post(
           : Math.round((subtotal / totalCartSubtotal) * totalDiscount);
       remainingDiscount = Math.max(0, remainingDiscount - discount);
 
-      const deliveryCharge = calculateDeliveryCharge(subtotal);
+      const deliveryZone = getDeliveryZone(deliveryInfo.district);
+      const deliveryCharge = calculateDeliveryCharge(subtotal, deliveryInfo.district);
       const totalAmount = Math.max(0, subtotal - discount + deliveryCharge);
       const orderNumber = generateOrderNumber();
       const transactionId = generateTransactionId(paymentMethod);
@@ -189,7 +196,10 @@ orderRouter.post(
         paymentStatus: "Unpaid",
         orderStatus: "Pending",
         transactionId,
-        deliveryInfo,
+        deliveryInfo: {
+          ...deliveryInfo,
+          deliveryZone,
+        },
         createdAt: nowIso,
         updatedAt: nowIso,
       };

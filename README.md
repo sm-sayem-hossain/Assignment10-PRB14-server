@@ -12,7 +12,7 @@ Backend REST API for **GreenBasket - Smart Grocery Marketplace & Delivery System
 
 ## Purpose
 
-GreenBasket connects customers, store managers, and platform administrators around a curated grocery marketplace. This server provides JWT authentication and role-based access control, multi-store product search/filtering/pagination, order placement with inventory tracking, SSLCommerz and Stripe payment processing, coupon validation, verified-purchase product reviews, wishlists, MongoDB aggregation analytics, and a multi-key Groq AI grocery shopping assistant (with automatic rate-limit failover and optional Google Gemini support).
+GreenBasket connects customers, store managers, and platform administrators around a curated grocery marketplace. This server provides JWT authentication and role-based access control, multi-store product search/filtering/pagination, order placement with inventory tracking, SSLCommerz and Stripe payment processing, coupon validation, verified-purchase product reviews, wishlists, MongoDB aggregation analytics, and a multi-key Groq AI grocery shopping assistant with automatic rate-limit failover.
 
 ## Tech Stack & Key NPM Packages
 
@@ -84,7 +84,6 @@ SERVER_URL=http://localhost:5000
 GROQ_API_KEY_1=gsk_your_primary_groq_api_key
 GROQ_API_KEY_2=gsk_your_backup_groq_api_key
 GROQ_DEFAULT_MODEL=openai/gpt-oss-120b
-GEMINI_API_KEY=optional_google_gemini_api_key
 SSLCOMMERZ_STORE_ID=your_sslcommerz_store_id
 SSLCOMMERZ_STORE_PASS=your_sslcommerz_store_password
 SSLCOMMERZ_IS_LIVE=false

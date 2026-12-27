@@ -107,7 +107,7 @@ export interface AiConfigDoc {
 export interface AiUsageDoc {
   keyId: string;
   label: string;
-  provider: "groq" | "gemini";
+  provider: "groq";
   totalRequests: number;
   successfulRequests: number;
   failedRequests: number;

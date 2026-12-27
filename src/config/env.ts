@@ -13,7 +13,6 @@ export const env = {
   groqApiKey1: process.env.GROQ_API_KEY_1 || process.env.GROQ_API_KEY || "",
   groqApiKey2: process.env.GROQ_API_KEY_2 || "",
   groqDefaultModel: process.env.GROQ_DEFAULT_MODEL || "openai/gpt-oss-120b",
-  geminiApiKey: process.env.GEMINI_API_KEY || "",
   sslcommerzStoreId: process.env.SSLCOMMERZ_STORE_ID || "",
   sslcommerzStorePass: process.env.SSLCOMMERZ_STORE_PASS || "",
   sslcommerzIsLive: process.env.SSLCOMMERZ_IS_LIVE === "true",

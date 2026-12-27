@@ -28,18 +28,12 @@ export const AVAILABLE_AI_MODELS = [
     provider: "groq" as const,
     note: "Ultra-low latency backup model",
   },
-  {
-    id: "gemini-2.0-flash",
-    label: "Gemini 2.0 Flash",
-    provider: "gemini" as const,
-    note: "Requires GEMINI_API_KEY in server env",
-  },
 ];
 
 interface ProviderSlot {
   id: string;
   label: string;
-  provider: "groq" | "gemini";
+  provider: "groq";
   apiKey: string;
   maskedKey: string;
 }
@@ -72,16 +66,6 @@ export function getConfiguredProviders(): ProviderSlot[] {
     });
   }
 
-  if (env.geminiApiKey && !env.geminiApiKey.startsWith("your_")) {
-    slots.push({
-      id: "gemini-1",
-      label: "Google Gemini Key",
-      provider: "gemini",
-      apiKey: env.geminiApiKey,
-      maskedKey: maskApiKey(env.geminiApiKey),
-    });
-  }
-
   return slots;
 }
 
@@ -92,7 +76,16 @@ export async function getOrInitAiConfig(): Promise<AiConfigDoc> {
   const fallbackProviderId = providers[0]?.id ?? "groq-1";
 
   if (existing) {
-    return stripMongoId<AiConfigDoc>(existing);
+    const config = stripMongoId<AiConfigDoc>(existing);
+    if (!AVAILABLE_AI_MODELS.some((m) => m.id === config.activeModel)) {
+      config.activeModel = env.groqDefaultModel || "openai/gpt-oss-120b";
+      config.updatedAt = new Date().toISOString();
+      await aiConfig.updateOne(
+        { id: "default" },
+        { $set: { activeModel: config.activeModel, updatedAt: config.updatedAt } }
+      );
+    }
+    return config;
   }
 
   const initial: AiConfigDoc = {
@@ -384,64 +377,6 @@ async function callGroqSlot(params: {
   };
 }
 
-async function callGeminiSlot(params: {
-  slot: ProviderSlot;
-  model: string;
-  systemPrompt: string;
-  history: Array<{ role: "user" | "assistant" | "model"; text: string }>;
-  userMessage: string;
-}): Promise<{ reply: string; suggestedProductIds: string[]; tokens: number }> {
-  const modelName = params.model.startsWith("gemini") ? params.model : "gemini-2.0-flash";
-  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent?key=${encodeURIComponent(params.slot.apiKey)}`;
-
-  const contents = [
-    ...params.history.map((item) => ({
-      role: item.role === "user" ? "user" : "model",
-      parts: [{ text: item.text }],
-    })),
-    { role: "user", parts: [{ text: params.userMessage }] },
-  ];
-
-  const response = await fetch(endpoint, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      systemInstruction: { parts: [{ text: params.systemPrompt }] },
-      contents,
-      generationConfig: {
-        temperature: 0.4,
-        maxOutputTokens: 600,
-        responseMimeType: "application/json",
-      },
-    }),
-  });
-
-  if (!response.ok) {
-    const errText = await response.text().catch(() => "");
-    const err = new Error(`Gemini ${response.status}: ${errText.slice(0, 180)}`) as Error & {
-      status?: number;
-    };
-    err.status = response.status;
-    throw err;
-  }
-
-  const data = (await response.json()) as {
-    candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
-    usageMetadata?: { totalTokenCount?: number };
-  };
-
-  const rawText = data.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
-  if (!rawText) {
-    throw new Error("Empty response from Gemini API");
-  }
-
-  const parsed = parseAiJson(rawText);
-  return {
-    ...parsed,
-    tokens: data.usageMetadata?.totalTokenCount ?? 0,
-  };
-}
-
 export async function testAiProvider(providerId?: string) {
   const config = await getOrInitAiConfig();
   const providers = getConfiguredProviders();
@@ -450,34 +385,22 @@ export async function testAiProvider(providerId?: string) {
     providers[0];
 
   if (!slot) {
-    return { ok: false, error: "No AI API keys are configured in server env." };
+    return { ok: false, error: "No Groq API keys are configured in server env." };
   }
 
-  const model =
-    slot.provider === "groq"
-      ? config.activeModel.startsWith("gemini")
-        ? "openai/gpt-oss-120b"
-        : config.activeModel
-      : "gemini-2.0-flash";
+  const model = AVAILABLE_AI_MODELS.some((m) => m.id === config.activeModel)
+    ? config.activeModel
+    : env.groqDefaultModel || "openai/gpt-oss-120b";
 
   const startedAt = Date.now();
   try {
-    const res =
-      slot.provider === "groq"
-        ? await callGroqSlot({
-            slot,
-            model,
-            systemPrompt: 'Respond with strict JSON: {"reply":"ok","suggestedProductIds":[]}',
-            history: [],
-            userMessage: "ping",
-          })
-        : await callGeminiSlot({
-            slot,
-            model,
-            systemPrompt: 'Respond with strict JSON: {"reply":"ok","suggestedProductIds":[]}',
-            history: [],
-            userMessage: "ping",
-          });
+    const res = await callGroqSlot({
+      slot,
+      model,
+      systemPrompt: 'Respond with strict JSON: {"reply":"ok","suggestedProductIds":[]}',
+      history: [],
+      userMessage: "ping",
+    });
 
     const latencyMs = Date.now() - startedAt;
     await recordUsage({ slot, model, ok: true, tokens: res.tokens });
@@ -569,34 +492,22 @@ router.post(
       model: string;
       switchedFrom?: string;
     } | null = null;
-    let source: "groq" | "gemini" | "catalog-fallback" = "catalog-fallback";
+    let source: "groq" | "catalog-fallback" = "catalog-fallback";
     let switchedFrom: string | undefined;
 
     for (const slot of candidates) {
-      const modelToUse =
-        slot.provider === "groq"
-          ? config.activeModel.startsWith("gemini")
-            ? "openai/gpt-oss-120b"
-            : config.activeModel
-          : "gemini-2.0-flash";
+      const modelToUse = AVAILABLE_AI_MODELS.some((m) => m.id === config.activeModel)
+        ? config.activeModel
+        : env.groqDefaultModel || "openai/gpt-oss-120b";
 
       try {
-        const aiResult =
-          slot.provider === "groq"
-            ? await callGroqSlot({
-                slot,
-                model: modelToUse,
-                systemPrompt,
-                history: body.history,
-                userMessage,
-              })
-            : await callGeminiSlot({
-                slot,
-                model: modelToUse,
-                systemPrompt,
-                history: body.history,
-                userMessage,
-              });
+        const aiResult = await callGroqSlot({
+          slot,
+          model: modelToUse,
+          systemPrompt,
+          history: body.history,
+          userMessage,
+        });
 
         await recordUsage({
           slot,

@@ -1,9 +1,18 @@
 import { Router, type Request, type Response } from "express";
+import { z } from "zod";
 import { getCollections } from "../config/db";
 import { authenticate, authorizeRoles } from "../middleware/auth";
 import { asyncHandler } from "../middleware/errorHandler";
+import { validateBody } from "../middleware/validate";
 import { AppError } from "../utils/AppError";
 import { sanitizeUser, stripMongoId } from "../utils/helpers";
+import {
+  AVAILABLE_AI_MODELS,
+  getAiManagerStatus,
+  getConfiguredProviders,
+  getOrInitAiConfig,
+  testAiProvider,
+} from "./ai.routes";
 
 const router = Router();
 
@@ -106,6 +115,77 @@ router.get(
       transactions: list.map(stripMongoId),
       total: list.length,
     });
+  })
+);
+
+const aiConfigPatchSchema = z.object({
+  activeProviderId: z.string().trim().min(1).optional(),
+  activeModel: z.string().trim().min(1).optional(),
+  autoFailover: z.boolean().optional(),
+});
+
+router.get(
+  "/ai/status",
+  asyncHandler(async (_req: Request, res: Response) => {
+    const status = await getAiManagerStatus();
+    res.json({ success: true, ...status });
+  })
+);
+
+router.patch(
+  "/ai/config",
+  validateBody(aiConfigPatchSchema),
+  asyncHandler(async (req: Request, res: Response) => {
+    const body = req.body as z.infer<typeof aiConfigPatchSchema>;
+    const current = await getOrInitAiConfig();
+    const configured = getConfiguredProviders();
+
+    if (
+      body.activeProviderId &&
+      !configured.some((p) => p.id === body.activeProviderId)
+    ) {
+      throw new AppError("Selected AI provider key is not configured", 400);
+    }
+
+    if (
+      body.activeModel &&
+      !AVAILABLE_AI_MODELS.some((m) => m.id === body.activeModel)
+    ) {
+      throw new AppError("Selected AI model is not supported", 400);
+    }
+
+    const { aiConfig } = await getCollections();
+    const updated = {
+      id: "default" as const,
+      activeProviderId: body.activeProviderId ?? current.activeProviderId,
+      activeModel: body.activeModel ?? current.activeModel,
+      autoFailover: body.autoFailover ?? current.autoFailover,
+      updatedAt: new Date().toISOString(),
+    };
+
+    await aiConfig.updateOne({ id: "default" }, { $set: updated }, { upsert: true });
+    const status = await getAiManagerStatus();
+    res.json({ success: true, message: "AI provider settings updated", ...status });
+  })
+);
+
+router.post(
+  "/ai/test",
+  asyncHandler(async (req: Request, res: Response) => {
+    const providerId =
+      typeof req.body?.providerId === "string" ? req.body.providerId : undefined;
+    const result = await testAiProvider(providerId);
+    res.status(result.ok ? 200 : 502).json({ success: result.ok, ...result });
+  })
+);
+
+router.post(
+  "/ai/reset-stats",
+  asyncHandler(async (_req: Request, res: Response) => {
+    const { aiUsage } = await getCollections();
+    await aiUsage.deleteMany({});
+    const status = await getAiManagerStatus();
+    res.json({ success: true, message: "AI usage stats cleared", ...status });
   })
 );
 

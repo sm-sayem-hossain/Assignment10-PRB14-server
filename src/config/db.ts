@@ -91,7 +91,33 @@ export async function getCollections() {
     coupons: db.collection<Coupon>("coupons"),
     reviews: db.collection<ProductReview>("reviews"),
     wishlists: db.collection<WishlistItem>("wishlists"),
+    aiConfig: db.collection<AiConfigDoc>("ai_config"),
+    aiUsage: db.collection<AiUsageDoc>("ai_usage"),
   };
+}
+
+export interface AiConfigDoc {
+  id: "default";
+  activeProviderId: string;
+  activeModel: string;
+  autoFailover: boolean;
+  updatedAt: string;
+}
+
+export interface AiUsageDoc {
+  keyId: string;
+  label: string;
+  provider: "groq" | "gemini";
+  totalRequests: number;
+  successfulRequests: number;
+  failedRequests: number;
+  rateLimitHits: number;
+  totalTokens: number;
+  lastModel?: string;
+  lastStatus?: "ok" | "rate_limited" | "error";
+  lastError?: string | null;
+  lastUsedAt?: string | null;
+  cooldownUntil?: string | null;
 }
 
 export type Collections = Awaited<ReturnType<typeof getCollections>>;

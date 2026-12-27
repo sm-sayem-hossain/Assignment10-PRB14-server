@@ -219,9 +219,8 @@ router.post(
     const userMessage = (body.message ?? body.prompt ?? "").trim();
 
     const { products } = await getCollections();
-    const catalog = (
-      await products.find({}, { projection: { _id: 0 } }).toArray()
-    ).map(stripMongoId);
+    const rawCatalog = await products.find({}, { projection: { _id: 0 } }).toArray();
+    const catalog: GroceryProduct[] = rawCatalog.map((item) => stripMongoId<GroceryProduct>(item));
 
     const catalogMap = new Map(catalog.map((p) => [p.id, p]));
     const inStockCatalog = catalog.filter((p) => p.stock > 0);

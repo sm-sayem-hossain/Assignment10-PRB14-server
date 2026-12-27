@@ -205,10 +205,11 @@ router.post(
     const targetRole = role ?? preferredRole ?? "customer";
 
     const { users } = await getCollections();
-    let user = await users.findOne({ email: normalizedEmail });
+    const foundUser = await users.findOne({ email: normalizedEmail });
+    let user: UserDocument;
 
-    if (user) {
-      if (!user.isActive) {
+    if (foundUser) {
+      if (!foundUser.isActive) {
         throw new AppError(
           "Your account is deactivated. Please contact the administrator.",
           403
@@ -216,12 +217,14 @@ router.post(
       }
 
       const updates: Partial<UserDocument> = {};
-      if (name && name !== user.name) updates.name = name;
-      if (photoUrl && photoUrl !== user.photoUrl) updates.photoUrl = photoUrl;
+      if (name && name !== foundUser.name) updates.name = name;
+      if (photoUrl && photoUrl !== foundUser.photoUrl) updates.photoUrl = photoUrl;
 
       if (Object.keys(updates).length > 0) {
-        await users.updateOne({ id: user.id }, { $set: updates });
-        user = { ...user, ...updates };
+        await users.updateOne({ id: foundUser.id }, { $set: updates });
+        user = { ...foundUser, ...updates };
+      } else {
+        user = foundUser;
       }
     } else {
       const userId = generateId(targetRole === "manager" ? "user-mgr" : "user-cust");

@@ -208,37 +208,271 @@ const chatSchema = z
     message: "Please provide a message for the grocery assistant",
   });
 
-function buildCatalogSummary(products: GroceryProduct[]): string {
-  const inStockLines: string[] = [];
-  const outOfStockLines: string[] = [];
+const BANGLISH_SYNONYMS: Record<string, string[]> = {
+  dudh: ["milk", "dairy", "uht", "powder"],
+  duudh: ["milk", "dairy"],
+  tel: ["oil", "mustard", "soybean", "olive", "sunflower", "coconut", "rice bran"],
+  tail: ["oil"],
+  dim: ["egg", "eggs"],
+  chal: ["rice", "basmati", "chinigura", "miniket", "nazirshail"],
+  chaul: ["rice"],
+  dal: ["dal", "lentil", "masoor", "moong", "chana", "chickpea"],
+  ata: ["atta", "flour", "wheat"],
+  atta: ["atta", "flour", "wheat"],
+  moyda: ["maida", "flour"],
+  peyaj: ["onion"],
+  peaj: ["onion"],
+  alu: ["potato"],
+  roshun: ["garlic"],
+  ada: ["ginger"],
+  morich: ["chili", "pepper"],
+  shosha: ["cucumber"],
+  gajor: ["carrot"],
+  begun: ["eggplant"],
+  kola: ["banana"],
+  aam: ["mango"],
+  apel: ["apple"],
+  angur: ["grape"],
+  komola: ["orange", "malta"],
+  tormuj: ["watermelon"],
+  mach: ["fish", "hilsa", "rui", "katla", "prawn", "sea bass", "tilapia", "salmon"],
+  maach: ["fish", "hilsa", "rui", "katla"],
+  ilish: ["hilsa", "ilish"],
+  chingri: ["prawn", "prawns"],
+  murgi: ["chicken", "broiler", "sonali"],
+  goru: ["beef"],
+  khashi: ["mutton"],
+  mangsho: ["chicken", "beef", "mutton"],
+  modhu: ["honey"],
+  cha: ["tea"],
+  kofi: ["coffee"],
+  pani: ["water"],
+  doi: ["yogurt", "doi"],
+  ghee: ["ghee"],
+  makhan: ["butter"],
+  ponir: ["paneer", "cheese"],
+  chini: ["sugar", "jaggery", "gur"],
+  gur: ["jaggery", "gur"],
+  lobon: ["salt"],
+  holud: ["turmeric"],
+  jira: ["cumin"],
+  moshla: ["masala", "spice", "turmeric", "cumin", "cardamom", "cinnamon"],
+  masala: ["masala", "spice"],
+  biryani: ["basmati", "chinigura", "biryani", "ghee", "mustard oil", "beef", "chicken", "mutton", "masala"],
+  polao: ["chinigura", "polao", "ghee", "cardamom", "cinnamon"],
+  kacchi: ["basmati", "mutton", "ghee", "biryani", "cardamom"],
+  ruti: ["atta", "flour", "bread", "tortilla"],
+  pauruti: ["bread", "loaf"],
+  nasta: ["biscuit", "chips", "nuts", "almond", "cashew", "chanachur", "oats", "bread", "egg"],
+  snack: ["biscuit", "chips", "nuts", "almond", "chocolate", "chanachur", "cracker"],
+  breakfast: ["egg", "milk", "bread", "oats", "honey", "butter", "banana", "tea", "coffee"],
+  dinner: ["rice", "chicken", "beef", "fish", "tomato", "onion", "oil", "masala"],
+  lunch: ["rice", "dal", "chicken", "fish", "vegetable", "onion", "oil"],
+  weekly: ["rice", "oil", "egg", "milk", "onion", "potato", "tomato", "dal", "tea", "sugar", "salt", "chicken"],
+  healthy: ["organic", "spinach", "avocado", "oats", "honey", "almond", "green tea", "yogurt", "chia", "blueberry"],
+  offer: ["discount", "sale"],
+  discount: ["discount", "sale"],
+  kom: ["cheap", "low"],
+};
 
-  for (const p of products) {
-    const effectivePrice =
-      p.discountPrice && p.discountPrice > 0 ? p.discountPrice : p.price;
-    const line = `- ID: ${p.id} | Name: ${p.name} | Category: ${p.category} | Store: ${p.storeName} | Unit: ${p.unit} | Price: ${effectivePrice} BDT (Regular: ${p.price} BDT) | Stock: ${p.stock} | Organic: ${p.organic ? "Yes" : "No"}`;
-    if (p.stock > 0) {
-      inStockLines.push(line);
-    } else {
-      outOfStockLines.push(line);
+function expandSearchTerms(rawText: string): string[] {
+  const cleaned = rawText.toLowerCase().replace(/[^a-z0-9\s]/g, " ");
+  const rawTokens = cleaned.split(/\s+/).filter((t) => t.length >= 2);
+  const terms = new Set<string>(rawTokens);
+
+  for (const token of rawTokens) {
+    const mapped = BANGLISH_SYNONYMS[token];
+    if (mapped) {
+      for (const word of mapped) terms.add(word);
     }
   }
+  return Array.from(terms);
+}
+
+function extractMaxBudget(text: string): number | null {
+  const lower = text.toLowerCase();
+  const patterns = [
+    /(?:under|below|within|less than|max|upto|up to|<)\s*(?:bdt|tk|taka|৳)?\s*(\d{2,5})/i,
+    /(\d{2,5})\s*(?:bdt|tk|taka|৳)?\s*(?:er moddhe|takar moddhe|moddhe|under|or less|max)/i,
+  ];
+  for (const re of patterns) {
+    const m = lower.match(re);
+    if (m && m[1]) {
+      const val = Number(m[1]);
+      if (val >= 20 && val <= 50000) return val;
+    }
+  }
+  return null;
+}
+
+function selectRelevantProducts(
+  queryText: string,
+  history: Array<{ role: string; text: string }>,
+  catalog: GroceryProduct[],
+  maxItems = 24
+): GroceryProduct[] {
+  const recentContext = [
+    ...history.slice(-2).map((h) => h.text),
+    queryText,
+  ].join(" ");
+  const terms = expandSearchTerms(recentContext);
+  const queryTerms = expandSearchTerms(queryText);
+  const maxBudget = extractMaxBudget(queryText);
+  const wantsDiscount = /offer|discount|deal|save|kom dam|cheap|sale/.test(
+    queryText.toLowerCase()
+  );
+
+  const scored = catalog.map((p) => {
+    const nameL = p.name.toLowerCase();
+    const catL = p.category.toLowerCase();
+    const descL = p.description.toLowerCase();
+    const storeL = p.storeName.toLowerCase();
+    const effectivePrice =
+      p.discountPrice && p.discountPrice > 0 ? p.discountPrice : p.price;
+
+    let score = 0;
+    for (const term of queryTerms) {
+      if (term.length < 2) continue;
+      if (nameL.includes(term)) score += 12;
+      else if (catL.includes(term)) score += 6;
+      else if (storeL.includes(term)) score += 5;
+      else if (descL.includes(term)) score += 2;
+    }
+    for (const term of terms) {
+      if (term.length < 3 || queryTerms.includes(term)) continue;
+      if (nameL.includes(term)) score += 4;
+      else if (catL.includes(term)) score += 2;
+    }
+    if (maxBudget !== null && effectivePrice <= maxBudget) {
+      score += 5;
+    }
+    if (maxBudget !== null && effectivePrice > maxBudget) {
+      score -= 4;
+    }
+    if (wantsDiscount && p.discountPrice && p.discountPrice < p.price) {
+      score += 8;
+    }
+    if (p.stock > 0) score += 1;
+    if (p.featured) score += 0.5;
+    score += p.rating * 0.1;
+
+    return { p, score };
+  });
+
+  scored.sort((a, b) => b.score - a.score);
+  const matched = scored.filter((x) => x.score >= 3).slice(0, maxItems);
+
+  if (matched.length >= 6) {
+    return matched.map((x) => x.p);
+  }
+
+  // Fill remainder with diverse featured / high-rated in-stock picks across categories
+  const chosenIds = new Set(matched.map((x) => x.p.id));
+  const byCategory = new Map<string, GroceryProduct[]>();
+  for (const p of catalog) {
+    if (p.stock <= 0 || chosenIds.has(p.id)) continue;
+    const list = byCategory.get(p.category) ?? [];
+    list.push(p);
+    byCategory.set(p.category, list);
+  }
+
+  const out = matched.map((x) => x.p);
+  let round = 0;
+  while (out.length < Math.min(maxItems, catalog.length) && round < 5) {
+    for (const list of byCategory.values()) {
+      const sorted = list.sort((a, b) => b.rating - a.rating);
+      if (sorted[round] && out.length < maxItems) {
+        out.push(sorted[round]);
+      }
+    }
+    round++;
+  }
+  return out;
+}
+
+function buildCompactCatalogSummary(
+  relevant: GroceryProduct[],
+  fullCatalog: GroceryProduct[]
+): string {
+  const catCounts = new Map<string, number>();
+  const storeNames = new Set<string>();
+  for (const p of fullCatalog) {
+    catCounts.set(p.category, (catCounts.get(p.category) ?? 0) + 1);
+    storeNames.add(p.storeName);
+  }
+
+  const overviewLine = `STORE CATALOG OVERVIEW: ${fullCatalog.length} total items across ${storeNames.size} stores (${Array.from(storeNames).join(", ")}). Categories: ${Array.from(catCounts.entries())
+    .map(([k, v]) => `${k} (${v})`)
+    .join(", ")}. Delivery charge: Inside Dhaka 60 BDT, Outside Dhaka 120 BDT (64 districts).`;
+
+  const lines = relevant.map((p) => {
+    const effectivePrice =
+      p.discountPrice && p.discountPrice > 0 ? p.discountPrice : p.price;
+    const status = p.stock > 0 ? `in-stock (${p.stock})` : "OUT-OF-STOCK";
+    return `- ${p.id} | ${p.name} | ${p.category} | ${p.storeName} | ${p.unit} | ${effectivePrice} BDT${p.discountPrice && p.discountPrice < p.price ? ` (was ${p.price})` : ""} | ${status}`;
+  });
 
   return [
-    "IN-STOCK CATALOG PRODUCTS:",
-    inStockLines.join("\n") || "None",
+    overviewLine,
     "",
-    "OUT-OF-STOCK CATALOG PRODUCTS (suggest in-stock alternatives if asked):",
-    outOfStockLines.join("\n") || "None",
+    `RELEVANT CATALOG ITEMS (${relevant.length} of ${fullCatalog.length}):`,
+    lines.join("\n") || "None",
   ].join("\n");
+}
+
+function isCasualGreeting(queryText: string): boolean {
+  const q = queryText.toLowerCase().trim().replace(/[!.,?]+/g, "");
+  return /^(hi+|hello+|hey+|hlw|yo|salam|assalam\w*\s*alaikum|good\s*(morning|afternoon|evening|night)|kemon\s*ach[oe]|ki\s*khobor|who\s*are\s*you|what\s*can\s*you\s*do|help(\s*me)?)$/.test(
+    q
+  );
+}
+
+function isThanksOrBye(queryText: string): boolean {
+  const q = queryText.toLowerCase().trim().replace(/[!.,?]+/g, "");
+  return /^(thanks?|thank\s*you|thx|ty|dhonnobad|shukriya|bye+|goodbye|see\s*you|ok+|okay|cool|great|nice|got\s*it)$/.test(
+    q
+  );
+}
+
+function isDeliveryQuestion(queryText: string): boolean {
+  const q = queryText.toLowerCase();
+  return /delivery\s*(charge|fee|cost|time|koto)|shipping\s*(charge|fee|cost)|inside\s*dhaka|outside\s*dhaka|koto\s*taka\s*delivery|how\s*long.*deliver/.test(
+    q
+  );
 }
 
 function buildFallbackReply(
   queryText: string,
   catalog: GroceryProduct[]
 ): { reply: string; suggestedProductIds: string[] } {
-  const q = queryText.toLowerCase();
+  const q = queryText.toLowerCase().trim();
   const inStock = catalog.filter((p) => p.stock > 0);
   const outOfStock = catalog.filter((p) => p.stock === 0);
+
+  if (isCasualGreeting(queryText)) {
+    const isBanglish = /kemon|khobor|salam|assalam/.test(q);
+    return {
+      reply: isBanglish
+        ? "Walaykum assalam! Ami bhalo achi. Aaj ki kinte ba ranna korte chan bolun — dudh, tel, shobji, rice, ba weekly bazaar list, sob kichui khuje dite parbo."
+        : "Hello! Welcome to GreenBasket. What are you looking to buy or cook today? I can help with fresh produce, milk and oil brands, recipes, weekly lists, or delivery fees.",
+      suggestedProductIds: [],
+    };
+  }
+
+  if (isThanksOrBye(queryText)) {
+    return {
+      reply: "You are welcome. Let me know anytime you need help with your grocery list.",
+      suggestedProductIds: [],
+    };
+  }
+
+  if (isDeliveryQuestion(queryText)) {
+    return {
+      reply:
+        "GreenBasket delivers across all 64 districts of Bangladesh. Delivery charge is 60 BDT Inside Dhaka and 120 BDT Outside Dhaka. You can also save up to 3 delivery addresses in your profile so checkout auto-fills next time.",
+      suggestedProductIds: [],
+    };
+  }
 
   const mentionedOutOfStock = outOfStock.find((p) =>
     p.name
@@ -266,30 +500,25 @@ function buildFallbackReply(
   }
 
   if (q.includes("unit") || q.includes("weight") || q.includes("quantity")) {
-    const picks = inStock.slice(0, 3);
     return {
       reply:
-        "GreenBasket lists exact pack sizes on each item: leafy greens (250g) serve 2-3 salads, avocados (500g) include 3 medium fruits, dairy bottles are 1 Litre (about 4 glasses), and heritage eggs come in 12-piece cartons.",
-      suggestedProductIds: picks.map((p) => p.id),
+        "GreenBasket lists exact pack sizes on every item: leafy greens (250g) serve 2-3 salads, avocados (500g) include 3 medium fruits, dairy bottles are 1 Litre (about 4 glasses), and egg cartons come in 12-piece packs.",
+      suggestedProductIds: [],
     };
   }
 
-  const tokens = q.split(/\s+/).filter((t) => t.length > 3);
-  const matched = inStock.filter((p) => {
-    const haystack = `${p.name} ${p.category} ${p.description} ${p.storeName}`.toLowerCase();
-    return tokens.some((token) => haystack.includes(token));
-  });
+  const relevant = selectRelevantProducts(queryText, [], catalog, 4).filter(
+    (p) => p.stock > 0
+  );
+  const picks = relevant.slice(0, 4);
 
-  const picks = (matched.length > 0 ? matched : inStock).slice(0, 3);
   return {
     reply:
-      matched.length > 0
-        ? `I found ${matched.length} matching in-stock items. My top picks are ${picks
-            .map((p) => `${p.name} (${p.unit})`)
+      picks.length > 0
+        ? `Here are the best matching in-stock options from GreenBasket: ${picks
+            .map((p) => `${p.name} (${p.discountPrice ?? p.price} BDT, ${p.unit})`)
             .join(", ")}.`
-        : `Here are top-rated in-stock picks from GreenBasket today: ${picks
-            .map((p) => `${p.name} (${p.unit})`)
-            .join(", ")}.`,
+        : "Could you tell me a specific item, brand, meal, or budget you are looking for?",
     suggestedProductIds: picks.map((p) => p.id),
   };
 }
@@ -448,7 +677,6 @@ router.post(
     const rawCatalog = await products.find({}, { projection: { _id: 0 } }).toArray();
     const catalog: GroceryProduct[] = rawCatalog.map((item) => stripMongoId<GroceryProduct>(item));
     const catalogMap = new Map(catalog.map((p) => [p.id, p]));
-    const inStockCatalog = catalog.filter((p) => p.stock > 0);
 
     const configured = getConfiguredProviders();
     const usageDocs = await aiUsage.find({}, { projection: { _id: 0 } }).toArray();
@@ -473,14 +701,26 @@ router.post(
       candidates.push(...healthyOthers, ...cooldownOthers);
     }
 
+    const relevantProducts = selectRelevantProducts(
+      userMessage,
+      body.history,
+      catalog,
+      24
+    );
+
     const systemPrompt = [
-      "You are GreenBasket's smart grocery shopping assistant.",
-      "Use ONLY the live store catalog below when recommending specific products.",
-      "Help customers with weekly shopping lists, meal-based grocery plans, unit/quantity explanations, general grocery advice, and in-stock alternatives for out-of-stock items.",
-      "If the user writes in Bangla or Banglish, reply cleanly in the same language (still plain text, zero emojis).",
-      'Return strict JSON ONLY with keys: "reply" (string, concise and helpful, zero emojis) and "suggestedProductIds" (array of up to 4 matching IN-STOCK product IDs from the catalog).',
+      "You are GreenBasket's friendly, smart grocery shopping assistant in Bangladesh.",
+      "CONVERSATION RULES:",
+      "- For casual greetings (hi, hello, hey, salam, assalamu alaikum, kemon acho), thanks, goodbyes, or general store questions (delivery fee, how ordering works), reply naturally and warmly in 1-2 sentences and return suggestedProductIds: []. DO NOT randomly dump products on greetings!",
+      "- Only include suggestedProductIds when the user asks for products, brands, recipes, meal ingredients, weekly shopping lists, budgets, offers, or alternatives.",
+      "- Compare brands honestly when multiple options exist (e.g. Aarong vs Milk Vita milk, Rupchanda vs Teer vs Borges oil).",
+      "- Respect budgets (e.g. 'under 500 BDT' or '500 takar moddhe').",
+      "- Store policies: Delivery is 60 BDT Inside Dhaka and 120 BDT Outside Dhaka (all 64 districts). Users can save up to 3 delivery addresses. Payments via Stripe, SSLCommerz, or Cash on Delivery.",
+      "- Reply in the same language the user writes (English, Bangla, or Banglish). Keep responses concise, helpful, plain text, zero emojis.",
+      "- Only use product IDs present in the RELEVANT CATALOG ITEMS list below.",
+      'Return STRICT JSON ONLY: {"reply": "string", "suggestedProductIds": ["id1", ...]} (max 4 IDs, or [] for greetings/general chat).',
       "",
-      buildCatalogSummary(catalog),
+      buildCompactCatalogSummary(relevantProducts, catalog),
     ].join("\n");
 
     let replyText = "";
@@ -552,16 +792,7 @@ router.post(
       .filter((p): p is GroceryProduct => Boolean(p && p.stock > 0))
       .slice(0, 4);
 
-    if (validSuggestions.length === 0 && inStockCatalog.length > 0) {
-      const fallback = buildFallbackReply(userMessage, catalog);
-      for (const id of fallback.suggestedProductIds) {
-        const prod = catalogMap.get(id);
-        if (prod && prod.stock > 0 && validSuggestions.length < 3) {
-          validSuggestions.push(prod);
-        }
-      }
-    }
-
+    // Do NOT force random products on casual greetings, thanks, or general questions
     res.json({
       success: true,
       source,

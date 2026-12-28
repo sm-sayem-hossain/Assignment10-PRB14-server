@@ -13,6 +13,7 @@ import paymentRouter from "./routes/payment.routes";
 import { managerProductRouter, productRouter } from "./routes/product.routes";
 import reviewRouter from "./routes/review.routes";
 import storeRouter from "./routes/store.routes";
+import { adminSubscriberRouter, subscriberRouter } from "./routes/subscriber.routes";
 import wishlistRouter from "./routes/wishlist.routes";
 
 const app = express();
@@ -97,6 +98,8 @@ app.use("/api/payments", paymentRouter);
 app.use("/api/reviews", reviewRouter);
 app.use("/api/wishlist", wishlistRouter);
 app.use("/api/analytics", analyticsRouter);
+app.use("/api/subscribers", subscriberRouter);
+app.use("/api/admin/subscribers", adminSubscriberRouter);
 app.use("/api/admin", adminRouter);
 app.use("/api/ai", aiRouter);
 

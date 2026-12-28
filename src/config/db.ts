@@ -93,7 +93,15 @@ export async function getCollections() {
     wishlists: db.collection<WishlistItem>("wishlists"),
     aiConfig: db.collection<AiConfigDoc>("ai_config"),
     aiUsage: db.collection<AiUsageDoc>("ai_usage"),
+    subscribers: db.collection<SubscriberDoc>("subscribers"),
   };
+}
+
+export interface SubscriberDoc {
+  id: string;
+  email: string;
+  source: "footer";
+  subscribedAt: string;
 }
 
 export interface AiConfigDoc {
@@ -159,5 +167,9 @@ export async function ensureIndexes(db?: Db): Promise<void> {
 
     targetDb.collection("wishlists").createIndex({ id: 1 }, { unique: true }),
     targetDb.collection("wishlists").createIndex({ userId: 1, productId: 1 }, { unique: true }),
+
+    targetDb.collection("subscribers").createIndex({ id: 1 }, { unique: true }),
+    targetDb.collection("subscribers").createIndex({ email: 1 }, { unique: true }),
+    targetDb.collection("subscribers").createIndex({ subscribedAt: -1 }),
   ]);
 }

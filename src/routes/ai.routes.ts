@@ -1,6 +1,11 @@
 import { Router, type Response } from "express";
 import { z } from "zod";
-import { getCollections, type AiConfigDoc, type AiUsageDoc } from "../config/db";
+import {
+  getCollections,
+  type AiConfigDoc,
+  type AiUsageDoc,
+  type GroqRateLimitInfo,
+} from "../config/db";
 import { env } from "../config/env";
 import { optionalAuthenticate } from "../middleware/auth";
 import { asyncHandler } from "../middleware/errorHandler";
@@ -138,6 +143,7 @@ export async function getAiManagerStatus() {
       lastError: stats?.lastError ?? null,
       lastUsedAt: stats?.lastUsedAt ?? null,
       cooldownUntil: inCooldown ? stats?.cooldownUntil ?? null : null,
+      rateLimits: stats?.rateLimits ?? null,
     };
   });
 
@@ -155,6 +161,7 @@ async function recordUsage(params: {
   rateLimited?: boolean;
   tokens?: number;
   error?: string | null;
+  rateLimits?: GroqRateLimitInfo | null;
 }) {
   const { aiUsage } = await getCollections();
   const nowIso = new Date().toISOString();
@@ -183,6 +190,7 @@ async function recordUsage(params: {
         lastStatus: params.ok ? "ok" : params.rateLimited ? "rate_limited" : "error",
         lastError: params.ok ? null : params.error ?? "Request failed",
         lastUsedAt: nowIso,
+        ...(params.rateLimits ? { rateLimits: params.rateLimits } : {}),
         ...(cooldownUntil ? { cooldownUntil } : params.ok ? { cooldownUntil: null } : {}),
       },
     },
@@ -551,13 +559,55 @@ function parseAiJson(rawText: string): { reply: string; suggestedProductIds: str
   }
 }
 
+function parseHeaderInt(headers: Headers, name: string): number | null {
+  const raw = headers.get(name);
+  if (raw === null || raw.trim() === "") return null;
+  const num = Number.parseInt(raw, 10);
+  return Number.isFinite(num) ? num : null;
+}
+
+function extractGroqRateLimits(headers: Headers): GroqRateLimitInfo | null {
+  const limitRequests = parseHeaderInt(headers, "x-ratelimit-limit-requests");
+  const remainingRequests = parseHeaderInt(headers, "x-ratelimit-remaining-requests");
+  const resetRequests = headers.get("x-ratelimit-reset-requests");
+  const limitTokens = parseHeaderInt(headers, "x-ratelimit-limit-tokens");
+  const remainingTokens = parseHeaderInt(headers, "x-ratelimit-remaining-tokens");
+  const resetTokens = headers.get("x-ratelimit-reset-tokens");
+
+  if (
+    limitRequests === null &&
+    remainingRequests === null &&
+    !resetRequests &&
+    limitTokens === null &&
+    remainingTokens === null &&
+    !resetTokens
+  ) {
+    return null;
+  }
+
+  return {
+    limitRequests,
+    remainingRequests,
+    resetRequests,
+    limitTokens,
+    remainingTokens,
+    resetTokens,
+    updatedAt: new Date().toISOString(),
+  };
+}
+
 async function callGroqSlot(params: {
   slot: ProviderSlot;
   model: string;
   systemPrompt: string;
   history: Array<{ role: "user" | "assistant" | "model"; text: string }>;
   userMessage: string;
-}): Promise<{ reply: string; suggestedProductIds: string[]; tokens: number }> {
+}): Promise<{
+  reply: string;
+  suggestedProductIds: string[];
+  tokens: number;
+  rateLimits: GroqRateLimitInfo | null;
+}> {
   const messages = [
     { role: "system", content: params.systemPrompt },
     ...params.history.map((item) => ({
@@ -581,12 +631,16 @@ async function callGroqSlot(params: {
     }),
   });
 
+  const rateLimits = extractGroqRateLimits(response.headers);
+
   if (!response.ok) {
     const errText = await response.text().catch(() => "");
     const err = new Error(`Groq ${response.status}: ${errText.slice(0, 180)}`) as Error & {
       status?: number;
+      rateLimits?: GroqRateLimitInfo | null;
     };
     err.status = response.status;
+    err.rateLimits = rateLimits;
     throw err;
   }
 
@@ -604,6 +658,7 @@ async function callGroqSlot(params: {
   return {
     ...parsed,
     tokens: data.usage?.total_tokens ?? 0,
+    rateLimits,
   };
 }
 
@@ -633,7 +688,13 @@ export async function testAiProvider(providerId?: string) {
     });
 
     const latencyMs = Date.now() - startedAt;
-    await recordUsage({ slot, model, ok: true, tokens: res.tokens });
+    await recordUsage({
+      slot,
+      model,
+      ok: true,
+      tokens: res.tokens,
+      rateLimits: res.rateLimits,
+    });
     return {
       ok: true,
       providerId: slot.id,
@@ -641,9 +702,11 @@ export async function testAiProvider(providerId?: string) {
       model,
       latencyMs,
       tokens: res.tokens,
+      rateLimits: res.rateLimits,
     };
   } catch (error) {
-    const status = (error as { status?: number }).status;
+    const typedErr = error as { status?: number; rateLimits?: GroqRateLimitInfo | null };
+    const status = typedErr.status;
     const msg = (error as Error).message || "Provider test failed";
     await recordUsage({
       slot,
@@ -651,6 +714,7 @@ export async function testAiProvider(providerId?: string) {
       ok: false,
       rateLimited: status === 429,
       error: msg,
+      rateLimits: typedErr.rateLimits,
     });
     return {
       ok: false,
@@ -659,6 +723,7 @@ export async function testAiProvider(providerId?: string) {
       model,
       error: msg,
       rateLimited: status === 429,
+      rateLimits: typedErr.rateLimits ?? null,
     };
   }
 }
@@ -843,6 +908,7 @@ router.post(
           model: modelToUse,
           ok: true,
           tokens: aiResult.tokens,
+          rateLimits: aiResult.rateLimits,
         });
 
         replyText = aiResult.reply;
@@ -858,7 +924,8 @@ router.post(
         };
         break;
       } catch (error) {
-        const status = (error as { status?: number }).status;
+        const typedErr = error as { status?: number; rateLimits?: GroqRateLimitInfo | null };
+        const status = typedErr.status;
         const msg = (error as Error).message || "Provider failed";
         await recordUsage({
           slot,
@@ -866,6 +933,7 @@ router.post(
           ok: false,
           rateLimited: status === 429,
           error: msg,
+          rateLimits: typedErr.rateLimits,
         });
         if (!switchedFrom) switchedFrom = slot.id;
       }

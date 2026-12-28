@@ -112,6 +112,16 @@ export interface AiConfigDoc {
   updatedAt: string;
 }
 
+export interface GroqRateLimitInfo {
+  limitRequests?: number | null;
+  remainingRequests?: number | null;
+  resetRequests?: string | null;
+  limitTokens?: number | null;
+  remainingTokens?: number | null;
+  resetTokens?: string | null;
+  updatedAt: string;
+}
+
 export interface AiUsageDoc {
   keyId: string;
   label: string;
@@ -126,6 +136,7 @@ export interface AiUsageDoc {
   lastError?: string | null;
   lastUsedAt?: string | null;
   cooldownUntil?: string | null;
+  rateLimits?: GroqRateLimitInfo | null;
 }
 
 export type Collections = Awaited<ReturnType<typeof getCollections>>;

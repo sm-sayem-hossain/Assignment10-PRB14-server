@@ -146,7 +146,7 @@ productRouter.get(
     const filter = conditions.length > 0 ? { $and: conditions } : {};
 
     const page = Math.max(1, Number.parseInt(String(pageRaw || "1"), 10) || 1);
-    const limit = Math.min(100, Math.max(1, Number.parseInt(String(limitRaw || "12"), 10) || 12));
+    const limit = Math.min(500, Math.max(1, Number.parseInt(String(limitRaw || "12"), 10) || 12));
     const skip = (page - 1) * limit;
 
     const sortSpec = buildSortSpec(typeof sort === "string" ? sort : undefined);

@@ -73,3 +73,41 @@ export function authorizeRoles(...allowedRoles: UserRole[]) {
     next();
   };
 }
+
+export async function optionalAuthenticate(
+  req: AuthenticatedRequest,
+  _res: Response,
+  next: NextFunction
+): Promise<void> {
+  try {
+    const authHeader = req.headers.authorization;
+    if (!authHeader || !authHeader.startsWith("Bearer ")) {
+      next();
+      return;
+    }
+
+    const token = authHeader.slice(7).trim();
+    if (!token) {
+      next();
+      return;
+    }
+
+    const decoded = jwt.verify(token, env.jwtSecret) as JwtUserPayload;
+    const { users } = await getCollections();
+    const user = await users.findOne({ id: decoded.id });
+
+    if (user && user.isActive) {
+      req.user = {
+        id: user.id,
+        email: user.email,
+        name: user.name,
+        role: user.role,
+        storeId: user.storeId,
+        storeName: user.storeName,
+      };
+    }
+  } catch {
+    // Treat invalid/expired token as guest for public-capable endpoints
+  }
+  next();
+}

@@ -1,10 +1,11 @@
-import { Router, type Request, type Response } from "express";
+import { Router, type Response } from "express";
 import { z } from "zod";
 import { getCollections, type AiConfigDoc, type AiUsageDoc } from "../config/db";
 import { env } from "../config/env";
+import { optionalAuthenticate } from "../middleware/auth";
 import { asyncHandler } from "../middleware/errorHandler";
 import { validateBody } from "../middleware/validate";
-import type { GroceryProduct } from "../types";
+import type { AuthenticatedRequest, GroceryProduct } from "../types";
 import { stripMongoId } from "../utils/helpers";
 
 const router = Router();
@@ -664,15 +665,17 @@ export async function testAiProvider(providerId?: string) {
 
 router.post(
   "/chat",
+  optionalAuthenticate,
   validateBody(chatSchema),
-  asyncHandler(async (req: Request, res: Response) => {
+  asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
     const body = req.body as z.infer<typeof chatSchema>;
     const userMessage = (body.message ?? body.prompt ?? "").trim();
+    const authUser = req.user;
+    const effectiveRole: "admin" | "manager" | "customer" | "guest" =
+      authUser?.role ?? "guest";
 
-    const [{ products, aiUsage }, config] = await Promise.all([
-      getCollections(),
-      getOrInitAiConfig(),
-    ]);
+    const [{ products, orders, users, stores, transactions, subscribers, aiUsage }, config] =
+      await Promise.all([getCollections(), getOrInitAiConfig()]);
 
     const rawCatalog = await products.find({}, { projection: { _id: 0 } }).toArray();
     const catalog: GroceryProduct[] = rawCatalog.map((item) => stripMongoId<GroceryProduct>(item));
@@ -701,25 +704,109 @@ router.post(
       candidates.push(...healthyOthers, ...cooldownOthers);
     }
 
+    // Keep context compact to prevent Groq 413 payload-too-large errors
     const relevantProducts = selectRelevantProducts(
       userMessage,
       body.history,
       catalog,
-      24
+      14
     );
 
+    const trimmedHistory = body.history.slice(-4).map((item) => ({
+      role: item.role,
+      text: item.text.slice(0, 360),
+    }));
+
+    let roleContextBlock = "";
+    let roleIdentityLines: string[] = [];
+
+    if (effectiveRole === "admin" && authUser) {
+      const [customerCount, managerCount, storeCount, subscriberCount, orderList, txList] =
+        await Promise.all([
+          users.countDocuments({ role: "customer" }),
+          users.countDocuments({ role: "manager" }),
+          stores.countDocuments({}),
+          subscribers.countDocuments({}),
+          orders.find({}, { projection: { _id: 0, orderStatus: 1, totalAmount: 1 } }).toArray(),
+          transactions.find({ paymentStatus: "Paid" }, { projection: { _id: 0, amount: 1 } }).toArray(),
+        ]);
+      const pendingOrders = orderList.filter(
+        (o) => o.orderStatus !== "Delivered" && o.orderStatus !== "Cancel"
+      ).length;
+      const deliveredOrders = orderList.filter((o) => o.orderStatus === "Delivered").length;
+      const cancelledOrders = orderList.filter((o) => o.orderStatus === "Cancel").length;
+      const totalRevenue = txList.reduce((sum, t) => sum + (Number(t.amount) || 0), 0);
+      const lowStockCount = catalog.filter((p) => p.stock > 0 && p.stock <= 6).length;
+      const outOfStockCount = catalog.filter((p) => p.stock <= 0).length;
+
+      roleIdentityLines = [
+        `You are GreenBasket's Admin Platform Copilot talking to administrator ${authUser.name}.`,
+        "You have verified admin access to the platform snapshot below. Answer analytics, revenue, order, store, subscriber, and inventory questions accurately using ONLY these real numbers.",
+        "Helpful admin routes: /dashboard/admin, /dashboard/admin/managers, /dashboard/admin/transactions, /dashboard/admin/coupons, /dashboard/admin/subscribers, /dashboard/admin/ai-settings.",
+        "Also answer product/shopping questions when asked, using suggestedProductIds only when products are requested.",
+      ];
+      roleContextBlock = [
+        "LIVE ADMIN PLATFORM SNAPSHOT:",
+        `- Customers: ${customerCount}, Store Managers: ${managerCount}, Stores: ${storeCount}`,
+        `- Products: ${catalog.length} (Low stock 1-6: ${lowStockCount}, Out of stock: ${outOfStockCount})`,
+        `- Orders: ${orderList.length} total (Active/Pending: ${pendingOrders}, Delivered: ${deliveredOrders}, Cancelled: ${cancelledOrders})`,
+        `- Settled Paid Revenue: ${Math.round(totalRevenue)} BDT`,
+        `- Newsletter Subscribers: ${subscriberCount}`,
+      ].join("\n");
+    } else if (effectiveRole === "manager" && authUser) {
+      const storeId = authUser.storeId || "";
+      const storeProducts = catalog.filter((p) => p.storeId === storeId);
+      const storeOrders = storeId
+        ? await orders
+            .find({ storeId }, { projection: { _id: 0, orderStatus: 1, totalAmount: 1 } })
+            .toArray()
+        : [];
+      const lowItems = storeProducts
+        .filter((p) => p.stock > 0 && p.stock <= 6)
+        .slice(0, 6)
+        .map((p) => `${p.name} (${p.stock} left)`);
+      const outItems = storeProducts
+        .filter((p) => p.stock <= 0)
+        .slice(0, 5)
+        .map((p) => p.name);
+      const activeOrders = storeOrders.filter(
+        (o) => o.orderStatus !== "Delivered" && o.orderStatus !== "Cancel"
+      ).length;
+      const deliveredOrders = storeOrders.filter((o) => o.orderStatus === "Delivered").length;
+      const storeSales = storeOrders
+        .filter((o) => o.orderStatus !== "Cancel")
+        .reduce((sum, o) => sum + (Number(o.totalAmount) || 0), 0);
+
+      roleIdentityLines = [
+        `You are GreenBasket's Store Operations Copilot talking to Store Manager ${authUser.name} (${authUser.storeName || "assigned store"}).`,
+        "You ONLY have access to this manager's own store data below. NEVER reveal other stores' revenue, platform-wide metrics, or newsletter subscriber lists.",
+        "Helpful manager routes: /dashboard/manager, /dashboard/manager/store, /dashboard/manager/add-product, /dashboard/manager/orders.",
+      ];
+      roleContextBlock = [
+        `LIVE STORE SNAPSHOT (${authUser.storeName || storeId}):`,
+        `- Total Store Products: ${storeProducts.length}`,
+        `- Low Stock (1-6): ${lowItems.length > 0 ? lowItems.join(", ") : "None"}`,
+        `- Out of Stock: ${outItems.length > 0 ? outItems.join(", ") : "None"}`,
+        `- Store Orders: ${storeOrders.length} total (Active: ${activeOrders}, Delivered: ${deliveredOrders})`,
+        `- Store Sales (non-cancelled): ${Math.round(storeSales)} BDT`,
+      ].join("\n");
+    } else {
+      roleIdentityLines = [
+        `You are GreenBasket's friendly grocery shopping assistant in Bangladesh${authUser ? ` helping customer ${authUser.name}` : ""}.`,
+        "STRICT PRIVACY: You have NO access to admin analytics, platform revenue, other customers' orders, or subscriber emails. Politely decline if asked.",
+      ];
+    }
+
     const systemPrompt = [
-      "You are GreenBasket's friendly, smart grocery shopping assistant in Bangladesh.",
+      ...roleIdentityLines,
       "CONVERSATION RULES:",
-      "- For casual greetings (hi, hello, hey, salam, assalamu alaikum, kemon acho), thanks, goodbyes, or general store questions (delivery fee, how ordering works), reply naturally and warmly in 1-2 sentences and return suggestedProductIds: []. DO NOT randomly dump products on greetings!",
-      "- Only include suggestedProductIds when the user asks for products, brands, recipes, meal ingredients, weekly shopping lists, budgets, offers, or alternatives.",
-      "- Compare brands honestly when multiple options exist (e.g. Aarong vs Milk Vita milk, Rupchanda vs Teer vs Borges oil).",
-      "- Respect budgets (e.g. 'under 500 BDT' or '500 takar moddhe').",
-      "- Store policies: Delivery is 60 BDT Inside Dhaka and 120 BDT Outside Dhaka (all 64 districts). Users can save up to 3 delivery addresses. Payments via Stripe, SSLCommerz, or Cash on Delivery.",
-      "- Reply in the same language the user writes (English, Bangla, or Banglish). Keep responses concise, helpful, plain text, zero emojis.",
-      "- Only use product IDs present in the RELEVANT CATALOG ITEMS list below. Put those IDs ONLY in suggestedProductIds — never print raw IDs like (gb-227) inside the reply text.",
-      "- You may use clean Markdown formatting (short intro, bullet list with **bold** product names, prices, and a brief recommendation) so it renders nicely.",
-      'Return STRICT JSON ONLY: {"reply": "string", "suggestedProductIds": ["id1", ...]} (max 4 IDs, or [] for greetings/general chat).',
+      "- For casual greetings (hi, hello, hey, salam, assalamu alaikum, kemon acho), thanks, or goodbyes, reply naturally in 1-2 sentences with suggestedProductIds: [].",
+      "- Only include suggestedProductIds when the user asks for products, brands, recipes, meal lists, budgets, offers, or alternatives.",
+      "- Store policies: Delivery is 60 BDT Inside Dhaka and 120 BDT Outside Dhaka (64 districts). Users can save up to 3 delivery addresses. Payments: Stripe, SSLCommerz, or Cash on Delivery.",
+      "- Reply in the user's language (English, Bangla, or Banglish). Keep answers concise, clean Markdown, zero emojis.",
+      "- Put product IDs ONLY in suggestedProductIds (max 4 IDs) — never print raw IDs inside the reply text.",
+      'Return STRICT JSON ONLY: {"reply": "string", "suggestedProductIds": ["id1", ...]}',
+      ...(roleContextBlock ? ["", roleContextBlock] : []),
       "",
       buildCompactCatalogSummary(relevantProducts, catalog),
     ].join("\n");
@@ -731,6 +818,7 @@ router.post(
       label: string;
       provider: string;
       model: string;
+      role: "admin" | "manager" | "customer" | "guest";
       switchedFrom?: string;
     } | null = null;
     let source: "groq" | "catalog-fallback" = "catalog-fallback";
@@ -746,7 +834,7 @@ router.post(
           slot,
           model: modelToUse,
           systemPrompt,
-          history: body.history,
+          history: trimmedHistory,
           userMessage,
         });
 
@@ -765,6 +853,7 @@ router.post(
           label: slot.label,
           provider: slot.provider,
           model: modelToUse,
+          role: effectiveRole,
           ...(switchedFrom ? { switchedFrom } : {}),
         };
         break;
@@ -802,6 +891,7 @@ router.post(
         label: "Catalog Fallback",
         provider: "local",
         model: "catalog-search",
+        role: effectiveRole,
       },
       reply: replyText,
       suggestedProductIds: validSuggestions.map((p) => p.id),
